@@ -169,6 +169,11 @@ jobs:
           cp nupkg/build/native/include/*.h "$root/include/"
           case "${{ matrix.ort_rid }}" in
             osx-*)
+              # NuGet ships the CoreML entry point in the dylib, but omits its
+              # public header. Use the upstream declaration from a pinned mirror.
+              header=include/onnxruntime/core/providers/coreml/coreml_provider_factory.h
+              curl -fL --retry 3 -o "$root/include/coreml_provider_factory.h" \
+                "https://raw.githubusercontent.com/intel/onnxruntime/626a7c56cc40c144b168f4b7a81c925d4eb2a904/$header"
               cp "$native/libonnxruntime.dylib" "$root/lib/libonnxruntime.${v}.dylib"
               ln -sf "libonnxruntime.${v}.dylib" "$root/lib/libonnxruntime.1.dylib"
               ln -sf "libonnxruntime.${v}.dylib" "$root/lib/libonnxruntime.dylib"
