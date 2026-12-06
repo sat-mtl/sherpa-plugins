@@ -38,8 +38,11 @@ name: sherpa-onnx prebuilt C API
 # SHERPA_ONNXRUNTIME_{INCLUDE,LIB}_DIR environment variables upstream supports,
 # rather than downloading its own -- otherwise its library carries a different
 # SONAME, symbol version and install name and cannot bind to score's copy at all.
-# The CPU package is enough: OrtGetApiBase is the sole import and the gpu_cuda13
-# package exports the same VERS_<version>.
+# That is ossia/sdk's onnxruntime-<version>-<platform>.tar.xz, the archive
+# score-addon-onnx fetches (release: SHERPA_ONNXRUNTIME_SDK_RELEASE in
+# cmake/sherpa-onnx.cmake). The CPU runtime is enough: OrtGetApiBase is the sole
+# import, and Microsoft's GPU package, which score takes on Windows/Linux x86_64,
+# exports the same VERS_<version>.
 
 on:
   workflow_dispatch:
@@ -49,6 +52,9 @@ on:
         default: ""
       ort_version:
         description: "onnxruntime version to link against (must match ossia score). Empty: the one in cmake/sherpa-onnx.cmake"
+        default: ""
+      ort_sdk_release:
+        description: "ossia/sdk release to take that onnxruntime from. Empty: the one in cmake/sherpa-onnx.cmake"
         default: ""
   push:
     branches: [main, master]
@@ -87,6 +93,7 @@ jobs:
       sherpa: ${{ steps.v.outputs.sherpa }}
       ort: ${{ steps.v.outputs.ort }}
       pair: ${{ steps.v.outputs.pair }}
+      ort_sdk: ${{ steps.v.outputs.ort_sdk }}
     steps:
       - uses: actions/checkout@v4
       - name: Resolve the version pair
@@ -97,10 +104,12 @@ jobs:
           cm=cmake/sherpa-onnx.cmake
           v="$(sed -n 's/^set(SHERPA_ONNX_VERSION "\([^"]*\)".*/\1/p' "$cm")"
           o="$(sed -n 's/^set(SHERPA_ONNXRUNTIME_VERSION "\([^"]*\)".*/\1/p' "$cm")"
+          sdk="$(sed -n 's/^set(SHERPA_ONNXRUNTIME_SDK_RELEASE "\([^"]*\)".*/\1/p' "$cm")"
           ref="${GITHUB_REF_NAME}"
           if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
             [ -n "${{ github.event.inputs.sherpa_version }}" ] && v="${{ github.event.inputs.sherpa_version }}"
             [ -n "${{ github.event.inputs.ort_version }}" ] && o="${{ github.event.inputs.ort_version }}"
+            [ -n "${{ github.event.inputs.ort_sdk_release }}" ] && sdk="${{ github.event.inputs.ort_sdk_release }}"
           elif [[ "${GITHUB_REF}" == refs/tags/prebuilt-v*-ort* ]]; then
             # prebuilt-v<sherpa>-ort<onnxruntime>
             v="${ref#prebuilt-v}"; v="${v%%-ort*}"
@@ -108,14 +117,15 @@ jobs:
           elif [[ "${GITHUB_REF}" == refs/tags/prebuilt-v* ]]; then
             v="${ref#prebuilt-v}"
           fi
-          if [ -z "$v" ] || [ -z "$o" ]; then
+          if [ -z "$v" ] || [ -z "$o" ] || [ -z "$sdk" ]; then
             echo "::error::could not read the versions from $cm"
             exit 1
           fi
           echo "sherpa=$v" >> "$GITHUB_OUTPUT"
           echo "ort=$o" >> "$GITHUB_OUTPUT"
           echo "pair=prebuilt-v${v}-ort${o}" >> "$GITHUB_OUTPUT"
-          echo "Building sherpa-onnx $v against onnxruntime $o"
+          echo "ort_sdk=$sdk" >> "$GITHUB_OUTPUT"
+          echo "Building sherpa-onnx $v against onnxruntime $o from ossia/sdk $sdk"
 
   build:
     name: ${{ matrix.triplet }}
@@ -125,22 +135,22 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # ort_rid: the runtime of the Microsoft.ML.OnnxRuntime NuGet package to link
-          # against, per platform. ort_version overrides ORT_VERSION where score pins
-          # something else.
-          - { os: ubuntu-22.04,     triplet: linux-x64,    ext: tar.gz, ort_rid: linux-x64 }
+          # ort_tag: the platform of ossia/sdk's onnxruntime-<version>-<tag>.tar.xz
+          # to link against.
+          - { os: ubuntu-22.04,     triplet: linux-x64,    ext: tar.gz, ort_tag: linux-x86_64 }
           # arm64 Linux runner (may need org enablement); remove if unavailable.
-          - { os: ubuntu-24.04-arm, triplet: linux-arm64,  ext: tar.gz, ort_rid: linux-arm64 }
-          - { os: xcode-27,         triplet: macos-arm64,  ext: tar.gz, osx_arch: arm64, ort_rid: osx-arm64 }
-          # Cross-compile for Intel using the last ONNX Runtime with an osx-x64
-          # package, matching the version score deploys on that architecture.
-          - { os: xcode-27,         triplet: macos-x64,    ext: tar.gz, osx_arch: x86_64, ort_rid: osx-x64, ort_version: "1.23.2" }
+          - { os: ubuntu-24.04-arm, triplet: linux-arm64,  ext: tar.gz, ort_tag: linux-aarch64 }
+          - { os: xcode-27,         triplet: macos-arm64,  ext: tar.gz, osx_arch: arm64, ort_tag: macos-arm64 }
+          # Cross-compiled for Intel on the arm64 runner.
+          - { os: xcode-27,         triplet: macos-x64,    ext: tar.gz, osx_arch: x86_64, ort_tag: macos-x86_64 }
           # Windows keeps sherpa's own onnxruntime: PE has no symbol versioning
-          # and the import is already the plain name "onnxruntime.dll", so it
-          # already binds to whichever one is loaded. Supplying one is also broken
-          # upstream -- sherpa's cmake/onnxruntime.cmake reads
+          # and the import is the plain name "onnxruntime.dll", so it binds to
+          # whichever one is loaded, score's included (ossia/sdk's windows asset
+          # and Microsoft's GPU package both ship it under that name). Supplying
+          # one is also broken upstream -- sherpa's cmake/onnxruntime.cmake reads
           # ${location_onnxruntime_lib2} for IMPORTED_IMPLIB but only assigns it
-          # in its ENABLE_GPU branch.
+          # in its ENABLE_GPU branch, and the SDK archive's onnxruntime.dll +
+          # onnxruntime.lib pair hits exactly that.
           - { os: windows-2022,     triplet: windows-x64,  ext: zip }
     steps:
       - name: Versions
@@ -148,44 +158,34 @@ jobs:
         run: |
           echo "VER=${{ needs.resolve.outputs.sherpa }}" >> "$GITHUB_ENV"
           echo "ORT=${{ needs.resolve.outputs.ort }}" >> "$GITHUB_ENV"
+          echo "ORT_SDK=${{ needs.resolve.outputs.ort_sdk }}" >> "$GITHUB_ENV"
 
       # Not run on Windows: see the matrix comment above.
       - name: Fetch score's onnxruntime
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          v="${{ matrix.ort_version }}"
-          [ -n "$v" ] || v="${ORT}"
-          echo "ORT_EFF=$v" >> "$GITHUB_ENV"
-          # github.com/microsoft/onnxruntime and its release archives are gone; the
-          # NuGet package carries the same binaries. Lay it out as those archives.
-          url="https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/${v}/microsoft.ml.onnxruntime.${v}.nupkg"
+          # Already laid out as include/ + lib/ (with the SONAME / install-name
+          # symlinks), LICENSE, ThirdPartyNotices.txt: see
+          # common/build-onnxruntime.sh in ossia/sdk.
+          url="https://github.com/ossia/sdk/releases/download/${ORT_SDK}/onnxruntime-${ORT}-${{ matrix.ort_tag }}.tar.xz"
           echo "Fetching $url"
-          curl -fL --retry 3 -o ort.nupkg "$url"
-          mkdir -p nupkg && unzip -q ort.nupkg -d nupkg
-          native="nupkg/runtimes/${{ matrix.ort_rid }}/native"
+          curl -fL --retry 3 -o ort.tar.xz "$url"
           root="$PWD/ort"
-          mkdir -p "$root/include" "$root/lib"
-          cp nupkg/build/native/include/*.h "$root/include/"
-          case "${{ matrix.ort_rid }}" in
-            osx-*)
-              # NuGet ships the CoreML entry point in the dylib, but omits its
-              # public header. Use the upstream declaration from a pinned mirror.
-              header=include/onnxruntime/core/providers/coreml/coreml_provider_factory.h
-              curl -fL --retry 3 -o "$root/include/coreml_provider_factory.h" \
-                "https://raw.githubusercontent.com/intel/onnxruntime/626a7c56cc40c144b168f4b7a81c925d4eb2a904/$header"
-              cp "$native/libonnxruntime.dylib" "$root/lib/libonnxruntime.${v}.dylib"
-              ln -sf "libonnxruntime.${v}.dylib" "$root/lib/libonnxruntime.1.dylib"
-              ln -sf "libonnxruntime.${v}.dylib" "$root/lib/libonnxruntime.dylib"
+          mkdir -p "$root" && tar xf ort.tar.xz -C "$root"
+          case "${{ matrix.ort_tag }}" in
+            macos-*)
+              test -f "$root/lib/libonnxruntime.${ORT}.dylib"
+              # sherpa includes it on Apple; the SDK ships it with the CoreML EP.
+              test -f "$root/include/coreml_provider_factory.h"
+              lipo "$root/lib/libonnxruntime.${ORT}.dylib" -verify_arch "${{ matrix.osx_arch }}"
               ;;
             *)
-              cp "$native/libonnxruntime.so" "$root/lib/libonnxruntime.so.${v}"
-              ln -sf "libonnxruntime.so.${v}" "$root/lib/libonnxruntime.so.1"
-              ln -sf libonnxruntime.so.1 "$root/lib/libonnxruntime.so"
-              cp "$native/libonnxruntime_providers_shared.so" "$root/lib/"
+              test -f "$root/lib/libonnxruntime.so.${ORT}"
               ;;
           esac
-          echo "$v" > "$root/VERSION_NUMBER"
+          test -f "$root/include/onnxruntime_c_api.h"
+          echo "$ORT" > "$root/VERSION_NUMBER"
           echo "SHERPA_ONNXRUNTIME_INCLUDE_DIR=${root}/include" >> "$GITHUB_ENV"
           echo "SHERPA_ONNXRUNTIME_LIB_DIR=${root}/lib"         >> "$GITHUB_ENV"
           ls -la "${root}/lib"
@@ -198,7 +198,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: sherpa-install
-          key: sherpa-install-${{ matrix.osx_arch && matrix.os || 'v1' }}-${{ matrix.triplet }}-${{ env.VER }}-ort${{ env.ORT_EFF || env.ORT }}
+          key: sherpa-install-${{ matrix.osx_arch && matrix.os || 'v1' }}-${{ matrix.triplet }}-${{ env.VER }}-ort${{ env.ORT }}-${{ env.ORT_SDK }}
 
       - name: Checkout sherpa-onnx
         if: steps.sherpa-cache.outputs.cache-hit != 'true'
@@ -242,7 +242,7 @@ jobs:
           )
           # macOS: pin the target arch (arm64 native, x86_64 cross-compiled on arm).
           if [[ -n "${{ matrix.osx_arch }}" ]]; then
-            common+=("-DCMAKE_OSX_ARCHITECTURES=${{ matrix.osx_arch }}" -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0)
+            common+=("-DCMAKE_OSX_ARCHITECTURES=${{ matrix.osx_arch }}" -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0)
           fi
           if [[ "${{ runner.os }}" == "Windows" ]]; then
             cmake -S . -B build -A x64 "${common[@]}"
@@ -271,7 +271,7 @@ jobs:
             "-DCMAKE_INSTALL_PREFIX=${GITHUB_WORKSPACE}/dist"
           )
           if [[ -n "${{ matrix.osx_arch }}" ]]; then
-            args+=("-DCMAKE_OSX_ARCHITECTURES=${{ matrix.osx_arch }}" -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0)
+            args+=("-DCMAKE_OSX_ARCHITECTURES=${{ matrix.osx_arch }}" -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0)
           fi
           if [[ "${{ runner.os }}" == "Windows" ]]; then
             cmake -S sherpa-plugins/phonemizer -B build-phonemizer -A x64 "${args[@]}"
@@ -299,13 +299,13 @@ jobs:
             # Major-only install name from 1.26 on, full version before that.
             otool -L libsherpa-onnx-c-api.dylib | grep onnxruntime
             otool -L libsherpa-onnx-c-api.dylib \
-              | grep -qE "@rpath/libonnxruntime\.(1|${ORT_EFF})\.dylib"
+              | grep -qE "@rpath/libonnxruntime\.(1|${ORT})\.dylib"
           else
             readelf -d libsherpa-onnx-c-api.so | grep onnxruntime
             nm -D --undefined-only libsherpa-onnx-c-api.so | grep OrtGetApiBase
             readelf -d libsherpa-onnx-c-api.so | grep -q "libonnxruntime.so.1\]"
             nm -D --undefined-only libsherpa-onnx-c-api.so \
-              | grep -q "OrtGetApiBase@VERS_${ORT_EFF}"
+              | grep -q "OrtGetApiBase@VERS_${ORT}"
           fi
 
       - name: Normalize the packaged libraries

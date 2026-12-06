@@ -14,10 +14,10 @@
 // The onnxruntime libsherpa-onnx-c-api was built against, either the prebuilt
 // release or the system library; set from cmake/sherpa-onnx.cmake.
 #if !defined(SHERPA_PLUGINS_ORT_API_VERSION)
-#define SHERPA_PLUGINS_ORT_API_VERSION 27
+#define SHERPA_PLUGINS_ORT_API_VERSION 32
 #endif
 #if !defined(SHERPA_PLUGINS_ORT_VERSION)
-#define SHERPA_PLUGINS_ORT_VERSION "1.27.1"
+#define SHERPA_PLUGINS_ORT_VERSION "1.32.0"
 #endif
 
 #if defined(_WIN32) && !defined(_WIN64)
