@@ -115,12 +115,14 @@ private:
     return v && *v && *v != '0';
   }
 
+  //! @param path UTF-8 on Windows
   static void* open(const char* path, bool noload) noexcept
   {
 #if defined(_WIN32)
+    const std::wstring w = sherpa_compat::detail::widen(path);
     if(noload)
-      return (void*)GetModuleHandleA(path);
-    return (void*)LoadLibraryA(path);
+      return (void*)GetModuleHandleW(w.c_str());
+    return (void*)LoadLibraryW(w.c_str());
 #else
     int flags = RTLD_LAZY | RTLD_LOCAL | RTLD_NODELETE;
     if(noload)
@@ -157,7 +159,14 @@ private:
 
     if(!m_handle)
     {
+#if defined(_WIN32)
+      // getenv would return it in the ANSI code page: read it as UTF-16
+      const wchar_t* wp = _wgetenv(L"SHERPA_ONNXRUNTIME_PATH");
+      const std::string env = wp ? sherpa_compat::detail::narrow(wp) : std::string{};
+      const char* p = env.c_str();
+#else
       const char* p = std::getenv("SHERPA_ONNXRUNTIME_PATH");
+#endif
       if(p && *p && (m_handle = open(p, false)))
         resolved_path = p;
     }

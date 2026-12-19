@@ -17,13 +17,56 @@
 #include <vector>
 namespace sherpa_compat
 {
+#ifdef _WIN32
+// Paths are UTF-8 strings, converted to UTF-16 at the Win32 boundary: the ANSI
+// functions would read them in the ANSI code page, which garbles any non-ASCII
+// character and cannot spell most of them, so a plugin installed under e.g.
+// C:\Users\<non-ASCII name>\ would not find its libraries.
+namespace detail
+{
+inline std::wstring widen(std::string_view s)
+{
+  std::wstring w;
+  if(!s.empty())
+  {
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0);
+    w.resize(n);
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), w.data(), n);
+  }
+  return w;
+}
+
+inline std::string narrow(std::wstring_view w)
+{
+  std::string s;
+  if(!w.empty())
+  {
+    const int n = WideCharToMultiByte(
+        CP_UTF8, 0, w.data(), (int)w.size(), nullptr, 0, nullptr, nullptr);
+    s.resize(n);
+    WideCharToMultiByte(
+        CP_UTF8, 0, w.data(), (int)w.size(), s.data(), n, nullptr, nullptr);
+  }
+  return s;
+}
+
+inline std::string module_file(HMODULE hm)
+{
+  std::wstring buf(32768, L'\0');
+  buf.resize(GetModuleFileNameW(hm, buf.data(), (DWORD)buf.size()));
+  return narrow(buf);
+}
+}
+#endif
+
 class dylib_loader
 {
 public:
+  //! @param so a library name or path; UTF-8 on Windows
   explicit dylib_loader(const char* const so)
   {
 #ifdef _WIN32
-    impl = (void*)LoadLibraryA(so);
+    impl = (void*)LoadLibraryW(detail::widen(so).c_str());
 #else
     impl = dlopen(so, RTLD_LAZY | RTLD_LOCAL | RTLD_NODELETE);
 #endif
@@ -41,7 +84,7 @@ public:
     for(const auto so : sos)
     {
 #ifdef _WIN32
-      impl = (void*)LoadLibraryA(so.data());
+      impl = (void*)LoadLibraryW(detail::widen(so).c_str());
 #else
       impl = dlopen(so.data(), RTLD_LAZY | RTLD_LOCAL | RTLD_NODELETE);
 #endif
@@ -95,13 +138,12 @@ private:
   void* impl{};
 };
 
+// UTF-8 on Windows, as dylib_loader expects
 inline std::string get_exe_folder()
 {
   std::string path;
 #if defined(_WIN32)
-  char buf[32768];
-  DWORD n = GetModuleFileNameA(nullptr, buf, sizeof(buf));
-  path.assign(buf, n);
+  path = detail::module_file(nullptr);
 #elif defined(__APPLE__)
   char buf[16384];
   uint32_t size = sizeof(buf);
@@ -125,21 +167,18 @@ inline std::string get_exe_folder()
 // sherpa libraries bundled inside the plugin's own package can't be found
 // relative to it. dladdr / GetModuleHandleEx resolve a function address back to
 // its module file. Falls back to get_exe_folder() if resolution fails.
+// UTF-8 on Windows, as dylib_loader expects.
 inline std::string get_module_folder()
 {
   std::string path;
 #if defined(_WIN32)
   HMODULE hm = nullptr;
-  if(GetModuleHandleExA(
+  if(GetModuleHandleExW(
          GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
              | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-         reinterpret_cast<LPCSTR>(&get_module_folder), &hm)
+         reinterpret_cast<LPCWSTR>(&get_module_folder), &hm)
      != 0)
-  {
-    char buf[32768];
-    DWORD n = GetModuleFileNameA(hm, buf, sizeof(buf));
-    path.assign(buf, n);
-  }
+    path = detail::module_file(hm);
 #else
   Dl_info info{};
   if(dladdr(reinterpret_cast<const void*>(&get_module_folder), &info)
