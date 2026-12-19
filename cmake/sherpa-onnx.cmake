@@ -40,14 +40,20 @@ set(SHERPA_ONNX_REQUIRE_LIBS ${_sherpa_require_default} CACHE BOOL
     "Fail configuration when the sherpa-onnx runtime libraries cannot be located")
 
 # The onnxruntime the prebuilt libsherpa-onnx-c-api is linked against. Must be the
-# release ossia score deploys, per platform, or its library cannot bind to it.
-set(SHERPA_ONNXRUNTIME_VERSION "1.27.1" CACHE STRING
+# release ossia score deploys (ONNXRUNTIME_VERSION in score-addon-onnx's
+# cmake/onnxruntime.cmake), or its library cannot bind to it. One version on every
+# platform: score-addon-onnx and the prebuilt workflow both take it from ossia/sdk's
+# onnxruntime-<version>-<platform>.tar.xz, which also exists for Intel Macs.
+set(SHERPA_ONNXRUNTIME_VERSION "1.32.0" CACHE STRING
     "onnxruntime version the prebuilt sherpa-onnx links (must match ossia score)")
-set(SHERPA_ONNXRUNTIME_API_VERSION "27" CACHE STRING
+set(SHERPA_ONNXRUNTIME_API_VERSION "32" CACHE STRING
     "ORT_API_VERSION of SHERPA_ONNXRUNTIME_VERSION")
+# The ossia/sdk release .github/workflows/sherpa-prebuilt.yml takes that onnxruntime
+# from: the same as OSSIA_SDK_RELEASE in score-addon-onnx's cmake/onnxruntime.cmake.
+# Not used by the build itself.
+# TODO: set to the first ossia/sdk release carrying the 1.32.0 assets (ossia/sdk#62).
+set(SHERPA_ONNXRUNTIME_SDK_RELEASE "sdk46")
 
-# macOS x64 is stuck on the last onnxruntime release supporting it, so it links a
-# different version from every other platform.
 set(_sherpa_macos_x64 0)
 if(APPLE)
   if(CMAKE_OSX_ARCHITECTURES MATCHES ".*x86.*")
@@ -60,33 +66,45 @@ endif()
 
 set(_sherpa_ort_version "${SHERPA_ONNXRUNTIME_VERSION}")
 set(_sherpa_ort_api "${SHERPA_ONNXRUNTIME_API_VERSION}")
-if(_sherpa_macos_x64)
-  set(_sherpa_ort_version "1.23.2")
-  set(_sherpa_ort_api "23")
-endif()
 
 # --- Agreement with score-addon-onnx --------------------------------------------
 # score-addon-onnx is the addon that actually brings onnxruntime into score (its
 # cmake/onnxruntime.cmake fetches it under the FetchContent name `onnxruntime` and
 # installs it), and the one we bind to at run time. Its ONNXRUNTIME_VERSION is a
-# directory-scope variable, so a sibling addon cannot read it -- but the package it
-# fetched is right there in the build tree, and its VERSION_NUMBER is the version
-# that will really be in the process. Cross-check against it: sherpa's imported
+# directory-scope variable, so a sibling addon cannot read it -- but FetchContent
+# properties are global, and the package it fetched says which release will really
+# be in the process: VERSION_NUMBER (written by score-addon-onnx), else the
+# ORT_API_VERSION of its header. Cross-check against it: sherpa's imported
 # OrtGetApiBase carries the symbol version of the release it was BUILT against
 # (OrtGetApiBase@VERS_<x> on Linux), so a host on a different release can leave it
 # unable to bind -- the objects then report unavailable, silently, at run time.
 # Advisory only, and skipped when score-addon-onnx has not been configured yet
 # (addons are configured in directory order, score-addon-onnx before this one).
-set(_sherpa_host_ort_file "${CMAKE_BINARY_DIR}/_deps/onnxruntime-src/VERSION_NUMBER")
-if(AVND_ADDON_SCORE AND NOT OSSIA_USE_SYSTEM_LIBRARIES
-   AND EXISTS "${_sherpa_host_ort_file}")
-  file(READ "${_sherpa_host_ort_file}" _sherpa_host_ort)
-  string(STRIP "${_sherpa_host_ort}" _sherpa_host_ort)
-  if(NOT _sherpa_host_ort STREQUAL _sherpa_ort_version)
+if(AVND_ADDON_SCORE AND NOT OSSIA_USE_SYSTEM_LIBRARIES)
+  include(FetchContent)
+  FetchContent_GetProperties(onnxruntime)
+  set(_sherpa_host_ort_dir "${onnxruntime_SOURCE_DIR}")
+  if(NOT _sherpa_host_ort_dir)
+    set(_sherpa_host_ort_dir "${CMAKE_BINARY_DIR}/_deps/onnxruntime-src")
+  endif()
+  set(_sherpa_host_ort "")
+  set(_sherpa_want "")
+  if(EXISTS "${_sherpa_host_ort_dir}/VERSION_NUMBER")
+    file(READ "${_sherpa_host_ort_dir}/VERSION_NUMBER" _sherpa_host_ort)
+    string(STRIP "${_sherpa_host_ort}" _sherpa_host_ort)
+    set(_sherpa_want "${_sherpa_ort_version}")
+  elseif(EXISTS "${_sherpa_host_ort_dir}/include/onnxruntime_c_api.h")
+    file(STRINGS "${_sherpa_host_ort_dir}/include/onnxruntime_c_api.h" _sherpa_host_ort
+         REGEX "^#define[ \t]+ORT_API_VERSION[ \t]+[0-9]+")
+    string(REGEX REPLACE ".*ORT_API_VERSION[ \t]+([0-9]+).*" "API \\1"
+           _sherpa_host_ort "${_sherpa_host_ort}")
+    set(_sherpa_want "API ${_sherpa_ort_api}")
+  endif()
+  if(_sherpa_host_ort AND NOT _sherpa_host_ort STREQUAL _sherpa_want)
     message(WARNING
         "sherpa-plugins: onnxruntime version mismatch. score deploys "
         "${_sherpa_host_ort} (score-addon-onnx), the prebuilt sherpa-onnx here is "
-        "built against ${_sherpa_ort_version}. sherpa's library may not bind to "
+        "built against ${_sherpa_want}. sherpa's library may not bind to "
         "score's copy, in which case every sherpa object reports unavailable. Set "
         "SHERPA_ONNXRUNTIME_VERSION (+ SHERPA_ONNXRUNTIME_API_VERSION) to match "
         "ONNXRUNTIME_VERSION in score-addon-onnx/cmake/onnxruntime.cmake and "
@@ -97,9 +115,7 @@ endif()
 # The release holding the prebuilt archives (.github/workflows/sherpa-prebuilt.yml
 # publishes them):
 #   prebuilt-v<sherpa>-ort<onnxruntime>  one per version pair, never rebuilt: the
-#                                        default. Named after the release-wide
-#                                        onnxruntime; the macos-x64 asset inside is
-#                                        built against the version above.
+#                                        default.
 #   v<x.y.z>                             the addon's own release: a source package
 #                                        made from that tag says so in
 #                                        cmake/sherpa-onnx-prebuilt-tag.txt

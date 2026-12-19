@@ -180,7 +180,7 @@ cmake -S src -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON
 cmake --build build --target install
 # Linux: the result must reference score's onnxruntime, not one of sherpa's own
 readelf -d install/lib/libsherpa-onnx-c-api.so | grep NEEDED   # libonnxruntime.so.1
-nm -D --undefined-only install/lib/libsherpa-onnx-c-api.so | grep Ort # @VERS_1.27.1
+nm -D --undefined-only install/lib/libsherpa-onnx-c-api.so | grep Ort # @VERS_1.32.0
 
 # The phonemizer (see "TTS and the phonemizer" below), into the same tree
 cmake -S phonemizer -B build-phonemizer -G Ninja -DCMAKE_BUILD_TYPE=Release \
